@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: qcow2-csi
+$patch: delete
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nbd
+$patch: delete

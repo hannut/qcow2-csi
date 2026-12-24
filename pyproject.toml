@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+[project]
+name = "qcow2-csi"
+version = "0.2.1"
+description = "CSI driver storing volumes as qcow2 files on Talos EPHEMERAL"
+license = "Apache-2.0"
+authors = [{ name = "Hannu Teulahti" }]
+keywords = ["kubernetes", "csi", "talos", "qcow2", "snapshots"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: System Administrators",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: System :: Filesystems",
+]
+requires-python = ">=3.15"
+dependencies = ["grpcio>=1.86", "protobuf>=7.37"]
+
+[project.urls]
+Homepage = "https://github.com/hannut/qcow2-csi"
+Issues = "https://github.com/hannut/qcow2-csi/issues"
+Changelog = "https://github.com/hannut/qcow2-csi/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "coverage>=7.18.0",
+    "deptry>=0.25.1",
+    "grpcio-tools>=1.86",
+    "hadolint-py>=2.17.0.0",
+    "hypothesis>=6.174.1",
+    "mutmut>=3.10.0",
+    "prek>=0.6.2",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+    "types-grpcio>=1.85.0.20261122",
+    "types-protobuf>=7.35.1.20261122",
+    "typos>=1.53.0",
+    "vulture>=2.16",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+extend-exclude = ["qcow2_csi/gen"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "COM812", # conflicts with the formatter
+  "CPY001", # the prek hook `spdx` checks the SPDX lines of every source file, not only Python
+  "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107", # a docstring is written only when it says what the code cannot
+  "D203",   # conflicts with D211
+  "D213",   # conflicts with D212
+  "E501",   # the formatter owns line length
+]
+
+[tool.ruff.lint.per-file-ignores]
+# ci/ and tests/ hold scripts and test modules, not packages. Tests assert, use dummy credentials and reach into
+# private members.
+"ci/**" = ["INP001"]
+"tests/**" = ["INP001", "S101", "S105", "S106", "SLF001"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# A fixed sleep guesses how long something takes; a sleep that is really needed carries `# noqa: TID251 - <why>`.
+"time.sleep".msg = "wait on the event itself, with a deadline"
+"asyncio.sleep".msg = "wait on the event itself, with a deadline"
+
+[tool.ty.src]
+exclude = ["qcow2_csi/gen"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.pytest]
+strict = true
+testpaths = ["tests"]
+pythonpath = ["."]
+# A test that hangs fails with every thread's stack; the slowest test takes 0.7 s.
+faulthandler_timeout = 5
+faulthandler_exit_on_timeout = true
+
+[tool.coverage.run]
+branch = true
+source = ["qcow2_csi"]
+omit = ["qcow2_csi/gen/*"]
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == .__main__.:']
+fail_under = 100
+show_missing = true
+skip_covered = true
+
+[tool.mutmut]
+source_paths = ["qcow2_csi/"]
+pytest_add_cli_args_test_selection = ["tests/"]
+# kernel.py is the driver's own calls to the Linux kernel. Whether they and __main__.py's start-up are right shows only
+# on a real kernel, in the acceptance gate.
+do_not_mutate = ["qcow2_csi/gen/*", "qcow2_csi/kernel.py", "qcow2_csi/__main__.py"]
+
+[tool.vulture]
+# pytest and http.server call these methods and read this attribute by name.
+ignore_names = ["pytest_*", "do_GET", "log_message", "basetemp"]
+
+[tool.deptry]
+# ci/ holds development scripts, which use development dependencies.
+extend_exclude = ["ci"]
+
+[tool.typos.files]
+extend-exclude = ["qcow2_csi/gen/", "uv.lock"]

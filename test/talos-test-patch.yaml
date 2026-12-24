@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Test VM only: install to the virtio disk, run workloads on the control plane, pull test images from the
+# registry pod at 127.0.0.1:5000 (test/registry.yaml), which keeps its images in /var/mnt/registry, and admit pods
+# 30 s after disk pressure ends (default 5 min; acceptance item 10 fills the disk).
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+provisioning:
+    diskSelector:
+        match: disk.dev_path == "/dev/vda"
+    wipe: true
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+taints:
+    node-role.kubernetes.io/control-plane:
+        $patch: delete
+---
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
+name: 127.0.0.1:5000
+endpoints:
+    - url: http://127.0.0.1:5000
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: registry
+volumeType: directory
+---
+apiVersion: v1alpha1
+kind: KubeletConfig
+config:
+    evictionPressureTransitionPeriod: 30s

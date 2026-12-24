@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Builds a release from a v* tag: the image, its SBOM, the licence texts and sources of everything in it, and
+# SHA256SUMS. On GitHub it pushes the image to ghcr.io, attests the image and the files, and publishes a release with
+# the files. On Forgejo it pushes the image to each registry in the IMAGES variable, logged in with the REGISTRY_AUTH
+# secret (a containers auth.json). A run on a branch builds everything and publishes nothing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      options: --privileged
+      volumes:
+        - /var/lib/containers
+    permissions:
+      contents: write
+      packages: write
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      release: ${{ steps.release.outputs.id }}
+    steps:
+      - name: Install git, podman and jq
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git jq podman >/dev/null
+          printf '[containers]\nnetns = "host"\ncgroups = "disabled"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+            >/etc/containers/containers.conf
+          git config --global --add safe.directory '*'
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="Authorization: Basic $auth" fetch -q --no-tags origin "+$GITHUB_REF:refs/ci/ref"
+          git checkout -q --detach "$GITHUB_SHA"
+      - name: Install the pinned tools
+        run: podman build -q -f ci/tools.Containerfile -o type=local,dest=/usr/local/bin ci
+      - name: Build the image, SBOM, licences, sources and checksums
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          case "$GITHUB_REF" in
+            refs/tags/v*) [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, version $version"; exit 1; } ;;
+          esac
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+          podman build -t "localhost/qcow2-csi:$version" .
+          podman build --target sources -o type=local,dest=collected .
+          mkdir dist
+          tar -C collected/release -czf "dist/qcow2-csi-$version-licenses.tar.gz" licenses
+          tar -C collected/release -cf "dist/qcow2-csi-$version-sources.tar" sources
+          podman save -q -o image.tar "localhost/qcow2-csi:$version"
+          trivy image -q --input image.tar --format spdx-json -o "dist/qcow2-csi-$version.spdx.json"
+          cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS
+      - name: Push the image
+        id: push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGES: ${{ vars.IMAGES }}
+          REGISTRY_AUTH: ${{ secrets.REGISTRY_AUTH }}
+        run: |
+          auth=$(mktemp)
+          echo '{}' >"$auth"
+          if [ "$GITHUB_SERVER_URL" = https://github.com ]; then
+            images="ghcr.io/$GITHUB_REPOSITORY"
+            printf '%s' "$TOKEN" | podman login --authfile "$auth" -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+          else
+            images=$IMAGES
+            printf '%s' "$REGISTRY_AUTH" >"$auth"
+          fi
+          [ -n "$images" ] || { echo "no registry to push to"; exit 1; }
+          for image in $images; do
+            podman push -q --authfile "$auth" --digestfile digest "localhost/qcow2-csi:$VERSION" "$image:$VERSION"
+            echo "$image:$VERSION@$(cat digest)"
+          done
+          rm -f "$auth"
+          echo "digest=$(cat digest)" >>"$GITHUB_OUTPUT"
+      # A draft until the attest job has attested its files; immutable once published.
+      - name: Draft the GitHub release
+        id: release
+        if: startsWith(github.ref, 'refs/tags/v') && github.server_url == 'https://github.com'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          notes=$(awk -v v="$VERSION" '/^## \[/ {on = index($0, "## [" v "]") == 1; next} on' CHANGELOG.md)
+          release=$(jq -n --arg tag "$GITHUB_REF_NAME" --arg body "$notes" '{tag_name: $tag, name: $tag, body: $body, draft: true}' |
+            curl -fsS -H "Authorization: Bearer $TOKEN" -d @- "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases")
+          upload=$(printf '%s' "$release" | jq -r '.upload_url | sub("\\{.*"; "")')
+          for file in dist/*; do
+            curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" "$upload?name=${file#dist/}"
+          done
+          echo "id=$(printf '%s' "$release" | jq .id)" >>"$GITHUB_OUTPUT"
+
+  # GitHub's attestation action needs Node, so it runs on the runner itself.
+  attest:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: repos/${{ github.repository }}/releases/${{ needs.build.outputs.release }}
+    steps:
+      - name: Download the release files
+        run: |
+          mkdir dist
+          gh api "$RELEASE/assets" --jq '.[] | "\(.id) \(.name)"' | while read -r id name; do
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$id" >"dist/$name"
+          done
+          echo "SBOM=$(ls dist/*.spdx.json)" >>"$GITHUB_ENV"
+      # The attest action reads this login from docker's configuration when it pushes to the registry.
+      - name: Log in to ghcr.io
+        run: printf '%s' "$GH_TOKEN" | docker login -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+      - name: Attest the release files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Attest the image's provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the image's SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+          sbom-path: ${{ env.SBOM }}
+          push-to-registry: true
+      - name: Publish the release
+        run: gh api -X PATCH "$RELEASE" -F draft=false --jq .html_url

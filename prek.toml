@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "ruff-format",
+    name = "ruff format",
+    language = "system",
+    entry = "uv run --locked ruff format --force-exclude",
+    types = ["python"]
+  },
+  {
+    id = "ruff-check",
+    name = "ruff check",
+    language = "system",
+    entry = "uv run --locked ruff check --fix --force-exclude",
+    types = ["python"]
+  },
+  {
+    id = "ty",
+    name = "ty",
+    language = "system",
+    entry = "uv run --locked ty check",
+    types = ["python"],
+    pass_filenames = false
+  },
+  {
+    id = "tests",
+    name = "pytest under coverage, 13 s",
+    language = "system",
+    entry = """ci/test-stage.sh sh -c 'start=$(date +%s%N); timeout 13 uv run --no-sync coverage run -m pytest -q; rc=$?; echo "unit tests in $((($(date +%s%N) - start) / 1000000)) ms"; [ $rc -eq 0 ] && uv run --no-sync coverage report'""",
+    types = ["python"],
+    pass_filenames = false,
+    verbose = true
+  },
+  {
+    id = "vulture",
+    name = "vulture",
+    language = "system",
+    entry = """sh -c 'out=$(uv run --locked vulture qcow2_csi/gen/csi_pb2_grpc.py $(git ls-files "*.py" ":!:qcow2_csi/gen/*")); rc=$?; [ $rc -eq 0 ] || [ $rc -eq 3 ] || exit $rc; out=$(printf "%s\\n" "$out" | grep -v "^qcow2_csi/gen/"); [ -z "$out" ] || { printf "%s\\n" "$out"; exit 1; }'""",
+    types = ["python"],
+    pass_filenames = false
+  },
+  {
+    id = "deptry",
+    name = "deptry",
+    language = "system",
+    entry = "uv run --locked deptry .",
+    types_or = [
+      "python",
+      "toml"
+    ],
+    pass_filenames = false
+  },
+  {
+    id = "uv-audit",
+    name = "uv audit",
+    language = "system",
+    entry = "uv audit --locked",
+    files = '^(pyproject\.toml|uv\.lock)$',
+    pass_filenames = false
+  },
+  {
+    id = "typos",
+    name = "typos",
+    language = "system",
+    entry = "uv run --locked typos --force-exclude",
+    types = ["text"]
+  },
+  {
+    id = "code-size",
+    name = "driver code at most 2,000 lines",
+    language = "system",
+    entry = """sh -c 'n=$(git ls-files -z "qcow2_csi/*.py" ":!:qcow2_csi/gen/*" | xargs -0 cat | wc -l); echo "$n lines of driver code"; test "$n" -le 2000'""",
+    files = "^qcow2_csi/",
+    pass_filenames = false,
+    verbose = true
+  },
+  {
+    id = "hadolint",
+    name = "hadolint",
+    language = "system",
+    entry = "uv run --locked hadolint",
+    files = "(^|/)Containerfile$"
+  },
+  {
+    id = "manifests",
+    name = "kustomize build | kubeconform",
+    language = "system",
+    entry = "ci/manifests.sh",
+    files = '^(deploy/|ci/manifests\.sh$)',
+    pass_filenames = false
+  },
+  {
+    id = "budgets",
+    name = "budgets: cluster objects, images, settings, dependencies, docs",
+    language = "system",
+    entry = "ci/budgets.sh",
+    always_run = true,
+    pass_filenames = false
+  },
+  {
+    id = "image",
+    name = "image: build time, size, contents, vulnerabilities",
+    language = "system",
+    entry = "ci/image.sh",
+    always_run = true,
+    pass_filenames = false,
+    verbose = true,
+    stages = ["manual"]
+  },
+  {
+    id = "spdx",
+    name = "SPDX licence and copyright lines at the top of every source file",
+    language = "system",
+    entry = """sh -c 's=0; for f; do h=$(head -n 3 "$f"); case "$h" in *"SPDX-License-Identifier: Apache-2.0"*"SPDX-FileCopyrightText: "?*) ;; *) echo "$f: no SPDX lines at the top"; s=1;; esac; done; exit $s' --""",
+    types = ["text"],
+    # Docs, the licence, JSON and lock files cannot or need not carry a header.
+    exclude = '(\.md|^LICENSE|^uv\.lock|^renovate\.json|^\.python-version)$',
+    stages = ["pre-commit"]
+  },
+  {
+    id = "patterns",
+    name = "patterns: AI trailers and private patterns in files",
+    language = "system",
+    entry = "ci/patterns.sh",
+    always_run = true,
+    pass_filenames = false,
+    stages = ["pre-commit"]
+  },
+  {
+    id = "patterns-commit-msg",
+    name = "patterns: commit message",
+    language = "system",
+    entry = "ci/patterns.sh",
+    stages = ["commit-msg"]
+  },
+  {
+    id = "fixed-sleep",
+    name = "no fixed sleep in scripts, manifests and Containerfiles",
+    language = "pygrep",
+    # A needed one carries `allow-sleep: <why>` on its line; a keep-alive is `sleep infinity`.
+    entry = '''^(?!.*allow-sleep:).*\bsleep["']?(\s+|,\s*)["']?[0-9]''',
+    types_or = ["shell", "yaml", "dockerfile"]
+  },
+  {
+    id = "outside-calls",
+    name = "no floating versions, per-run release lookups or remote schema lookups",
+    language = "pygrep",
+    # A version is pinned, never looked up on each run; a line that must keep one carries `outside-calls: <why>`.
+    entry = '(?i)^(?!.*outside-calls:).*(@latest\b|releases/latest|imagepullpolicy:\s*always|kubeconform(?=\s+-(?!v\b|h\b))(?!.*-schema-location)|kubeconform(?=\s+-).*-schema-location[\s=]+\W?(default\b|https?:))',
+    types = ["text"],
+    exclude_types = ["markdown"],
+    stages = ["pre-commit", "pre-push", "manual"]
+  },
+  {
+    id = "aislop",
+    name = "aislop: narrating comments and swallowed errors",
+    language = "node",
+    entry = "env AISLOP_NO_TELEMETRY=1 aislop ci --human .",
+    additional_dependencies = ["aislop@0.25.1"],
+    types = ["python"],
+    pass_filenames = false
+  },
+  {
+    id = "vale",
+    name = "vale: padding in docs, comments and docstrings",
+    language = "python",
+    entry = """sh -c 'sh ci/vale-styles.sh || exit 2; vale "$@"' --""",
+    additional_dependencies = ["vale==3.31.0.0"],
+    types_or = ["markdown", "python"],
+    exclude = "^qcow2_csi/gen/"
+  },
+  {
+    id = "vale-commit-msg",
+    name = "vale: commit message",
+    language = "python",
+    entry = """sh -c 'case "$(sed -n 1p "$1")" in "Merge "*|"Revert "*|"Reapply "*|"fixup! "*|"squash! "*|"amend! "*) exit 0;; esac; sh ci/vale-styles.sh || exit 2; vale --path=COMMIT_EDITMSG < "$1"' --""",
+    additional_dependencies = ["vale==3.31.0.0"],
+    stages = ["commit-msg"]
+  },
+  {
+    id = "mutmut",
+    name = "mutmut, every mutant caught",
+    language = "system",
+    # mutmut exits 0 with mutants left; its results list each one that no test caught.
+    entry = """ci/test-stage.sh sh -c 'uv run --no-sync mutmut run >/dev/null || exit 1; out=$(uv run --no-sync mutmut results) || exit 1; [ -z "$out" ] || { printf "%s\\n" "$out"; exit 1; }'""",
+    types = ["python"],
+    pass_filenames = false,
+    verbose = true,
+    stages = ["manual"]
+  },
+  {
+    id = "kill-matrix",
+    name = "kill matrix, every test catches a mutant",
+    language = "system",
+    entry = "ci/test-stage.sh sh -c 'uv run --no-sync mutmut run >/dev/null && uv run --no-sync python ci/kill_matrix.py'",
+    types = ["python"],
+    pass_filenames = false,
+    verbose = true,
+    stages = ["manual"]
+  }
+]

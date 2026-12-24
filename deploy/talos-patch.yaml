@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# qcow2-csi: the store folder /var/mnt/qcow2-csi (a directory on EPHEMERAL) and the nbd kernel module.
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: qcow2-csi
+volumeType: directory
+---
+apiVersion: v1alpha1
+kind: KernelModuleConfig
+name: nbd

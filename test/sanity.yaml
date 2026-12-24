@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Acceptance item 1: csi-sanity against the node's driver socket. Its staging and target paths sit under the kubelet
+# directory, which the driver mounts with Bidirectional propagation.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: csi-sanity
+  namespace: qcow2-csi
+spec:
+  restartPolicy: Never
+  containers:
+    - name: csi-sanity
+      image: 127.0.0.1:5000/csi-sanity:test
+      args:
+        - --csi.endpoint=unix:///var/lib/kubelet/plugins/qcow2.csi.hannut.github.io/csi.sock
+        - --csi.stagingdir=/var/lib/kubelet/plugins/csi-sanity-staging
+        - --csi.mountdir=/var/lib/kubelet/plugins/csi-sanity-target
+        - --csi.testvolumesize=1073741824
+        - --csi.testvolumeexpandsize=2147483648
+        - --ginkgo.v
+      volumeMounts:
+        - {name: kubelet, mountPath: /var/lib/kubelet, mountPropagation: HostToContainer}
+  volumes:
+    - name: kubelet
+      hostPath: {path: /var/lib/kubelet, type: Directory}

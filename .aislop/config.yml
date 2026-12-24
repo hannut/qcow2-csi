@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Only the AI-slop engine: the gate's other checks cover format, lint, complexity and audit.
+version: 1
+exclude:
+  - "qcow2_csi/gen/**"
+engines:
+  format: false
+  lint: false
+  code-quality: false
+  ai-slop: true
+  architecture: false
+  security: false
+rules:
+  # deptry checks imports against the declared dependencies, dependency groups included; this rule reads no groups.
+  ai-slop/hallucinated-import: off
+ci:
+  failBelow: 100
+telemetry:
+  enabled: false

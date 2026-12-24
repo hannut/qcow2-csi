@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: qcow2-csi
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/audit: privileged
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: qcow2.csi.hannut.github.io
+spec:
+  attachRequired: false
+  podInfoOnMount: false
+  fsGroupPolicy: File
+  volumeLifecycleModes: [Persistent]
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: qcow2
+provisioner: qcow2.csi.hannut.github.io
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: qcow2
+  labels:
+    velero.io/csi-volumesnapshot-class: "true"
+driver: qcow2.csi.hannut.github.io
+deletionPolicy: Delete
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: qcow2-csi
+  namespace: qcow2-csi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: qcow2-csi
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [nodes, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csinodes, volumeattachments, volumeattributesclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list, watch, update]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: qcow2-csi
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: qcow2-csi
+subjects:
+  - kind: ServiceAccount
+    name: qcow2-csi
+    namespace: qcow2-csi
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: qcow2-csi
+  namespace: qcow2-csi
+spec:
+  selector:
+    matchLabels: {app: qcow2-csi}
+  updateStrategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: qcow2-csi}
+    spec:
+      serviceAccountName: qcow2-csi
+      priorityClassName: system-node-critical
+      nodeSelector:
+        qcow2.csi.hannut.github.io/node: "true"
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: driver
+          image: ghcr.io/hannut/qcow2-csi:0.2.1
+          securityContext: {privileged: true}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - {name: TRIM_INTERVAL, value: 24h}
+          # Requests: idle use in the acceptance run; limits: twice the peak (SPEC.md, resources). The driver has
+          # no memory limit: an OOM kill would cut every volume's I/O.
+          resources: {requests: {cpu: 10m, memory: 32Mi}}
+          lifecycle:
+            preStop:
+              httpGet: {path: /wait, port: 9808}
+          volumeMounts:
+            - {name: kubelet, mountPath: /var/lib/kubelet, mountPropagation: Bidirectional}
+            - {name: dev, mountPath: /dev}
+            - {name: store, mountPath: /var/mnt/qcow2-csi}
+            - {name: run, mountPath: /run/qcow2-csi}
+            - {name: socket, mountPath: /csi}
+        - name: csi-provisioner
+          image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
+          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 42Mi}}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+        - name: csi-snapshotter
+          image: registry.k8s.io/sig-storage/csi-snapshotter:v8.7.1
+          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 24Mi}}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+        - name: csi-resizer
+          image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
+          args: [--csi-address=/csi/csi.sock, --timeout=60s]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 34Mi}}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          args:
+            - --csi-address=/csi/csi.sock
+            - --timeout=60s
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/qcow2.csi.hannut.github.io/csi.sock
+            - --http-endpoint=:9809
+          resources: {requests: {cpu: 10m, memory: 8Mi}, limits: {memory: 16Mi}}
+          # Restarts a registrar whose registration socket is gone, so that it registers again.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 9809}
+          lifecycle:
+            preStop:
+              httpGet: {path: /wait, port: 9808}
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+            - {name: registration, mountPath: /registration}
+      volumes:
+        - name: kubelet
+          hostPath: {path: /var/lib/kubelet, type: Directory}
+        - name: dev
+          hostPath: {path: /dev, type: Directory}
+        - name: store
+          hostPath: {path: /var/mnt/qcow2-csi, type: Directory}
+        - name: run
+          emptyDir: {medium: Memory}
+        # Each pod's own: its sidecars start work, and its registrar registers, once its driver serves. By then the old
+        # pod's registrar, which removes the shared registration socket when it stops, is gone.
+        - name: socket
+          emptyDir: {medium: Memory}
+        - name: registration
+          hostPath: {path: /var/lib/kubelet/plugins_registry, type: Directory}

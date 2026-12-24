@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Test VM only: the driver image from the in-cluster registry, pushed there by test/acceptance.sh; trim every
+# minute so item 8 finishes quickly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../deploy/driver
+images:
+  - name: ghcr.io/hannut/qcow2-csi
+    newName: 127.0.0.1:5000/qcow2-csi
+    newTag: test
+patches:
+  - target: {kind: DaemonSet, name: qcow2-csi}
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: 60s

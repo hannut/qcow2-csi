@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+extends: existence
+message: "Cut '%s': it adds length, not meaning."
+level: error
+ignorecase: true
+tokens:
+  - actually
+  - basically
+  - clearly
+  - essentially
+  - extremely
+  - obviously
+  - of course
+  - quite
+  - really
+  - simply
+  - very
+  - comprehensive
+  - crucial
+  - delve
+  - delves
+  - leverage
+  - leverages
+  - robust
+  - seamless
+  - seamlessly
+  - in order to
+  - it is worth noting
+  - it's worth noting
+  - note that
+  - please note
+  - in summary
+  - in conclusion
+  - as mentioned
+  - needless to say

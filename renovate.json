@@ -1,0 +1,176 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "ignorePaths": [],
+  "timezone": "Europe/Helsinki",
+  "minimumReleaseAge": "3 days",
+  "automerge": false,
+  "semanticCommits": "disabled",
+  "commitMessagePrefix": "deps:",
+  "commitMessageTopic": "{{{replace '^.*/' '' depName}}}",
+  "osvVulnerabilityAlerts": true,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": false
+  },
+  "packageRules": [
+    {
+      "description": "Floors in pyproject.toml stay; updates move uv.lock",
+      "matchManagers": [
+        "pep621"
+      ],
+      "rangeStrategy": "update-lockfile"
+    },
+    {
+      "description": "Registries without release timestamps would otherwise hold digest updates for good",
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The manifests check downloads the schemas of its Kubernetes release from the pinned commit",
+      "matchDepNames": [
+        "kubernetes/kubernetes",
+        "https://github.com/yannh/kubernetes-json-schema"
+      ],
+      "groupName": "Kubernetes release"
+    },
+    {
+      "description": "Images the acceptance gate builds and serves from its own registry",
+      "matchPackageNames": [
+        "127.0.0.1:5000/**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Debian packages pinned in the Containerfile, from trixie and its security suite",
+      "matchDatasources": [
+        "deb"
+      ],
+      "registryUrls": [
+        "https://deb.debian.org/debian?suite=trixie&components=main&binaryArch=amd64",
+        "https://deb.debian.org/debian-security?suite=trixie-security&components=main&binaryArch=amd64"
+      ]
+    }
+  ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^(deploy|test)/.+\\.yaml$/"
+    ]
+  },
+  "ignoreDeps": [
+    "ghcr.io/hannut/qcow2-csi"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images pinned in the acceptance scripts",
+      "managerFilePatterns": [
+        "/^test/.+\\.sh$/"
+      ],
+      "matchStrings": [
+        "(?<depName>docker\\.io/[a-z0-9./_-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "gate: Vale's pin in prek.toml",
+      "managerFilePatterns": [
+        "/^prek\\.toml$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>vale)==(?<currentValue>[\\d.]+)\""
+      ],
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
+      "description": "gate: aislop's pin in prek.toml",
+      "managerFilePatterns": [
+        "/^prek\\.toml$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>aislop)@(?<currentValue>[\\d.]+)\""
+      ],
+      "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "The Talos release the acceptance gate installs",
+      "managerFilePatterns": [
+        "/^test/talos-vm\\.sh$/"
+      ],
+      "matchStrings": [
+        "TALOS_VERSION=(?<currentValue>v[\\d.]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "siderolabs/talos"
+    },
+    {
+      "customType": "regex",
+      "description": "The Kubernetes release the acceptance gate runs and the manifests check validates against",
+      "managerFilePatterns": [
+        "/^test/talos-vm\\.sh$/",
+        "/^ci/manifests\\.sh$/"
+      ],
+      "matchStrings": [
+        "KUBERNETES_VERSION=(?<currentValue>[\\d.]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "kubernetes/kubernetes",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The commit the manifests check downloads the Kubernetes schemas from",
+      "managerFilePatterns": [
+        "/^ci/manifests\\.sh$/"
+      ],
+      "matchStrings": [
+        "KUBERNETES_SCHEMAS=(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/yannh/kubernetes-json-schema",
+      "currentValueTemplate": "master"
+    },
+    {
+      "customType": "regex",
+      "description": "The CRDs-catalog commit the manifests check downloads the snapshot classes' schemas from",
+      "managerFilePatterns": [
+        "/^ci/manifests\\.sh$/"
+      ],
+      "matchStrings": [
+        "CRDS_CATALOG=(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/datreeio/CRDs-catalog",
+      "currentValueTemplate": "main"
+    },
+    {
+      "customType": "regex",
+      "description": "csi-sanity, built for the acceptance gate",
+      "managerFilePatterns": [
+        "/^test/sanity\\.Containerfile$/"
+      ],
+      "matchStrings": [
+        "go install (?<depName>github\\.com/kubernetes-csi/csi-test/v5)/cmd/csi-sanity@(?<currentValue>v[\\d.]+)"
+      ],
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "The registry that holds the gate's test-stage layers",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/gate\\.yml$/"
+      ],
+      "matchStrings": [
+        "REGISTRY: (?<depName>docker\\.io/[a-z0-9./_-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}

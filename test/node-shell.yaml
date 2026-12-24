@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Test VM only: Talos has no shell, and two specs of the e2e suite (volumeMode "should not mount / map unused volumes
+# in a pod") run `sh`, `test` and `find` in the node's mount namespace. This pod lays a read-only overlay over the
+# node's /usr/bin that adds those three from a static busybox; Talos's own binaries stay on top.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node-shell
+  namespace: qcow2-csi
+spec:
+  hostPID: true
+  containers:
+    - name: busybox
+      image: docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c
+      securityContext: {privileged: true}
+      command:
+        - sh
+        - -c
+        - |
+          set -e
+          d=/var/lib/kubelet/node-shell
+          cp /bin/busybox /host/busybox
+          mkdir -p /host/bin
+          for applet in sh test find; do ln -sf "$d/busybox" "/host/bin/$applet"; done
+          grep -q ' /usr/bin overlay ' /proc/1/mountinfo ||
+            nsenter -t 1 -m -- "$d/busybox" mount -t overlay overlay -o "lowerdir=/usr/bin:$d/bin" /usr/bin
+          touch /tmp/ready
+          exec sleep infinity
+      readinessProbe:
+        exec: {command: [test, -f, /tmp/ready]}
+      volumeMounts: [{name: host, mountPath: /host}]
+  volumes:
+    - name: host
+      hostPath: {path: /var/lib/kubelet/node-shell, type: DirectoryOrCreate}

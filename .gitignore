@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+.venv/
+__pycache__/
+.coverage
+.hypothesis/
+.pytest_cache/
+.ruff_cache/
+mutants/
+.vale/*
+!.vale/House/

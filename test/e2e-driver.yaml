@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Acceptance item 2: the Kubernetes external storage suite's description of this driver (e2e.test
+# -storage.testdriver). Capabilities follow SPEC.md: single node, XFS or Block, snapshots, clones, expansion.
+StorageClass:
+  FromExistingClassName: qcow2
+SnapshotClass:
+  FromExistingClassName: qcow2
+DriverInfo:
+  Name: qcow2.csi.hannut.github.io
+  SupportedSizeRange: {Min: 300Mi, Max: 64Gi}
+  SupportedFsType: {"": {}, xfs: {}}
+  TopologyKeys: [qcow2.csi.hannut.github.io/node]
+  Capabilities:
+    persistence: true
+    block: true
+    fsGroup: true
+    exec: true
+    snapshotDataSource: true
+    pvcDataSource: true
+    multipods: true
+    controllerExpansion: true
+    nodeExpansion: true
+    onlineExpansion: true
+    offlineExpansion: true
+    singleNodeVolume: true
+    topology: true
+    readWriteOncePod: true
+    multiplePVsSameID: true

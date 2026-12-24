@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+*
+!.python-version
+!LICENSE
+!pyproject.toml
+!uv.lock
+!qcow2_csi
+!tests
+!ci
+**/__pycache__

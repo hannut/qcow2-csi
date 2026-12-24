@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+name: Bug report
+description: The driver does something SPEC.md says it does not.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release tag you installed.
+      placeholder: v0.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install mode
+      options:
+        - deploy/driver as shipped
+        - deploy/driver with a kustomize overlay
+    validations:
+      required: true
+  - type: input
+    id: distribution
+    attributes:
+      label: Distribution
+      description: Talos Linux and Kubernetes versions.
+      placeholder: Talos v1.15.0, Kubernetes v1.38.0
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: >
+        From `kubectl -n qcow2-csi logs daemonset/qcow2-csi -c driver`. Replace host names, addresses and other data from
+        your systems before you paste.
+      render: text
+    validations:
+      required: true

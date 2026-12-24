@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# The gate (README "Build and test"), the patterns check and gitleaks, one step per check so a failure names itself.
+# GitHub and Forgejo run the same steps, in the Containerfile's base image. A tag points at a commit its branch's run
+# checked, so tags run nothing. Downloads are cached: the pinned tools by their Containerfile, the test stage's layers
+# by its inputs, the manifests check's schemas and passes by its script and deploy/, trivy's database for a day, and
+# Python, uv, prek, npm and Vale for a week per uv.lock, .python-version, prek.toml and .vale.ini. Each cache is saved
+# right after the step that fills it, so a check that fails later leaves nothing to download again.
+name: Gate
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    # Privileged, with its own container storage, so podman builds and runs images inside the job.
+    container:
+      image: docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      options: --privileged
+      volumes:
+        - /var/lib/containers
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PREK: uv run --locked prek run --all-files --show-diff-on-failure
+    steps:
+      - name: Install curl, git, podman and Node.js
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git nodejs npm podman >/dev/null
+          printf '[containers]\nnetns = "host"\ncgroups = "disabled"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+            >/etc/containers/containers.conf
+          git config --global --add safe.directory '*'
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="Authorization: Basic $auth" fetch -q --no-tags origin \
+            '+refs/heads/*:refs/remotes/origin/*' "+$GITHUB_REF:refs/ci/ref"
+          git checkout -q --detach "$GITHUB_SHA"
+      - name: Restore the pinned tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qcow2-csi-tools
+          key: tools-${{ hashFiles('ci/tools.Containerfile') }}
+      - name: Install the pinned tools
+        run: |
+          [ -x ~/.cache/qcow2-csi-tools/uv ] ||
+            podman build -q -f ci/tools.Containerfile -o type=local,dest="$HOME/.cache/qcow2-csi-tools" ci
+          cp -a ~/.cache/qcow2-csi-tools/. /usr/local/bin/
+      - name: Save the pinned tools
+        if: ${{ steps.tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qcow2-csi-tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+      - name: Name the week and the day
+        id: date
+        run: printf 'week=%s\nday=%s\n' "$(date +%G-%V)" "$(date +%F)" >>"$GITHUB_OUTPUT"
+      - name: Restore the downloads of Python, uv, prek, npm and Vale
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.local/share/uv/python
+            ~/.cache/prek
+            ~/.npm
+            ~/.cache/vale-styles
+          key: downloads-${{ hashFiles('uv.lock', '.python-version', 'prek.toml', '.vale.ini') }}-${{ steps.date.outputs.week }}
+      - name: Restore the manifests check's schemas and passes
+        id: manifests-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/qcow2-csi-schemas
+            ~/.cache/qcow2-csi-manifests
+          key: manifests-${{ hashFiles('ci/manifests.sh', 'deploy/**') }}
+      - name: Restore the test stage's layers
+        id: layers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qcow2-csi-layers
+          key: layers-${{ hashFiles('Containerfile', 'pyproject.toml', 'uv.lock', '.python-version') }}
+      # A registry on the job's own address holds the layers, which podman build reads and writes with --cache-from
+      # and --cache-to (ci/test-stage.sh).
+      - name: Serve the test stage's layers
+        env:
+          REGISTRY: docker.io/library/registry:3.1.5@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        run: |
+          d=~/.cache/qcow2-csi-layers
+          mkdir -p "$d/registry"
+          if [ -f "$d/registry.tar" ]; then podman load -q -i "$d/registry.tar"
+          else podman pull -q "$REGISTRY" && podman tag "$REGISTRY" localhost/layer-registry &&
+            podman save -q -o "$d/registry.tar" localhost/layer-registry; fi
+          podman run -d -q --name layers -e REGISTRY_HTTP_ADDR=127.0.0.1:5000 -v "$d/registry:/var/lib/registry" \
+            localhost/layer-registry
+          printf '[[registry]]\nlocation = "127.0.0.1:5000"\ninsecure = true\n' >>/etc/containers/registries.conf
+          echo QCOW2_CSI_BUILD_CACHE=127.0.0.1:5000/qcow2-csi-test >>"$GITHUB_ENV"
+      - name: Find the commits to check
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.base_ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -n "$BASE" ]; then range="origin/$BASE..HEAD"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && git rev-parse -q --verify "origin/$DEFAULT" >/dev/null; then
+            range="origin/$DEFAULT..HEAD"
+          else range=HEAD; fi
+          echo "RANGE=$range" >>"$GITHUB_ENV"
+          git log --oneline "$range"
+      - name: Sync the locked environment, the checks' own tools and Vale's styles
+        run: uv sync --locked && uv run --locked prek prepare-hooks && uv run --locked prek exec vale -- sh ci/vale-styles.sh
+      - name: Save the downloads of Python, uv, prek, npm and Vale
+        if: ${{ steps.downloads.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.local/share/uv/python
+            ~/.cache/prek
+            ~/.npm
+            ~/.cache/vale-styles
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+      - name: Build the test stage
+        run: ci/test-stage.sh true
+      - name: Save the test stage's layers
+        if: ${{ steps.layers.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/qcow2-csi-layers
+          key: ${{ steps.layers.outputs.cache-primary-key }}
+      - name: Outside calls
+        if: ${{ !cancelled() }}
+        run: $PREK outside-calls
+      - name: ruff format
+        if: ${{ !cancelled() }}
+        run: $PREK ruff-format
+      - name: ruff check
+        if: ${{ !cancelled() }}
+        run: $PREK ruff-check
+      - name: ty
+        if: ${{ !cancelled() }}
+        run: $PREK ty
+      - name: Unit tests and coverage
+        if: ${{ !cancelled() }}
+        run: $PREK tests
+      - name: vulture
+        if: ${{ !cancelled() }}
+        run: $PREK vulture
+      - name: deptry
+        if: ${{ !cancelled() }}
+        run: $PREK deptry
+      - name: uv audit
+        if: ${{ !cancelled() }}
+        run: $PREK uv-audit
+      - name: typos
+        if: ${{ !cancelled() }}
+        run: $PREK typos
+      - name: SPDX lines
+        if: ${{ !cancelled() }}
+        run: $PREK spdx
+      - name: Driver code size
+        if: ${{ !cancelled() }}
+        run: $PREK code-size
+      - name: hadolint
+        if: ${{ !cancelled() }}
+        run: $PREK hadolint
+      - name: Fixed sleeps
+        if: ${{ !cancelled() }}
+        run: $PREK fixed-sleep
+      - name: Manifests
+        id: manifests
+        if: ${{ !cancelled() }}
+        run: $PREK manifests
+      - name: Save the manifests check's schemas and passes
+        if: ${{ !cancelled() && steps.manifests.outcome == 'success' && steps.manifests-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/qcow2-csi-schemas
+            ~/.cache/qcow2-csi-manifests
+          key: ${{ steps.manifests-cache.outputs.cache-primary-key }}
+      - name: Budgets
+        if: ${{ !cancelled() }}
+        run: $PREK budgets
+      - name: Restore the day's vulnerability database
+        id: trivy
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy/db
+          key: trivy-${{ steps.date.outputs.day }}
+      # Only when the range changes what the image is built from (CONTRIBUTING, "Releasing", line 2).
+      - name: Image
+        id: image
+        if: ${{ !cancelled() }}
+        env:
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy.outputs.cache-hit == 'true' }}
+        run: |
+          base=${RANGE%..HEAD}
+          if [ "$base" != HEAD ] && git diff --quiet "$base" HEAD -- Containerfile .containerignore ci/image.sh LICENSE \
+            pyproject.toml uv.lock .python-version qcow2_csi; then
+            echo "no change in the image's inputs since $base"
+          else
+            [ "$TRIVY_SKIP_DB_UPDATE" = true ] || env -u GITHUB_TOKEN trivy image --download-db-only --no-progress
+            echo "db=true" >>"$GITHUB_OUTPUT"
+            $PREK --stage manual image
+          fi
+      - name: Save the day's vulnerability database
+        if: ${{ !cancelled() && steps.image.outputs.db == 'true' && steps.trivy.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy/db
+          key: ${{ steps.trivy.outputs.cache-primary-key }}
+      - name: aislop
+        if: ${{ !cancelled() }}
+        run: $PREK aislop
+      - name: Vale, docs and comments
+        if: ${{ !cancelled() }}
+        run: $PREK vale
+      - name: Vale, commit messages
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for sha in $(git rev-list --no-merges "$RANGE"); do
+            git log -1 --format='%h %s' "$sha"
+            git log -1 --format=%B "$sha" >"$RUNNER_TEMP/msg"
+            uv run --locked prek run vale-commit-msg --stage commit-msg --commit-msg-filename "$RUNNER_TEMP/msg" || status=1
+          done
+          exit $status
+      # A pull request from a fork gets no secrets, so it runs the public patterns only.
+      - name: Patterns, files and commit messages
+        if: ${{ !cancelled() }}
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+          REQUIRE_PRIVATE_PATTERNS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: ci/patterns.sh && ci/patterns.sh "$RANGE"
+      - name: gitleaks
+        if: ${{ !cancelled() }}
+        run: gitleaks git --no-banner --redact --log-opts="$RANGE" .

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Hannu Teulahti
+# Test only: reads the store folder (du) from the node.
+apiVersion: v1
+kind: Pod
+metadata: {name: inspect, namespace: qcow2-csi}
+spec:
+  containers:
+    - name: du
+      image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+      command: [sleep, infinity]
+      volumeMounts: [{name: store, mountPath: /store, readOnly: true}]
+  volumes:
+    - name: store
+      hostPath: {path: /var/mnt/qcow2-csi, type: Directory}
