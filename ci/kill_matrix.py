@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 from collections import defaultdict
@@ -37,6 +38,12 @@ class RunTimeoutError(BaseException):
 
 def on_alarm(_signum: int, _frame: FrameType | None) -> None:
     raise RunTimeoutError
+
+
+def empty_folder(folder: Path) -> None:
+    """Remove what one run of a test wrote: pytest keeps a failed test's files, one set for every mutant it catches."""
+    for left in folder.iterdir():
+        shutil.rmtree(left, ignore_errors=True)
 
 
 class Part:
@@ -66,6 +73,7 @@ class Part:
             finally:
                 signal.alarm(0)
                 set_mutant_under_test("")
+                empty_folder(Path(item.config.option.basetemp))
             if caught:
                 self.caught.append((mutant, item.nodeid))
         return True

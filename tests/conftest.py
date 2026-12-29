@@ -4,6 +4,7 @@
 """An in-memory kernel and qemu-storage-daemon for the driver and CSI tests."""
 
 import fcntl
+import os
 import shutil
 import socket
 import struct
@@ -26,7 +27,12 @@ def pytest_configure(config: pytest.Config) -> None:
     mutmut runs one pytest per CPU. In the folder they share by default, a run fails when another run removes the same
     old link first, and mutmut leaves its mutant unjudged.
     """
-    folder = tempfile.TemporaryDirectory()
+    parent = Path(tempfile.gettempdir())
+    # A run that was killed could not remove its folder, so the next one does.
+    for left in parent.glob("pytest-of-pid-*"):
+        if not Path("/proc", left.name.split("-")[3]).exists():
+            shutil.rmtree(left, ignore_errors=True)
+    folder = tempfile.TemporaryDirectory(prefix=f"pytest-of-pid-{os.getpid()}-")
     config.option.basetemp = folder.name
     config.add_cleanup(folder.cleanup)
 
