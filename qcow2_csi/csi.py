@@ -23,7 +23,7 @@ from .store import MIB, round_mib, valid_id, virtual_size
 log = logging.getLogger(__name__)
 
 DRIVER = "qcow2.csi.hannut.github.io"
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 TOPOLOGY = {DRIVER + "/node": "true"}
 MIN_FS_SIZE = 300 * MIB
 Mode = pb.VolumeCapability.AccessMode.Mode

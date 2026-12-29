@@ -14,7 +14,7 @@ its changelog entry says how to move.
 From a checkout of a release tag (releases: <https://github.com/hannut/qcow2-csi/releases>):
 
 ```sh
-git clone --depth 1 --branch v0.2.1 https://github.com/hannut/qcow2-csi && cd qcow2-csi
+git clone --depth 1 --branch v0.3.0 https://github.com/hannut/qcow2-csi && cd qcow2-csi
 ```
 
 1. Label the node: `kubectl label node NODE qcow2.csi.hannut.github.io/node=true`

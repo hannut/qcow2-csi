@@ -5,6 +5,8 @@ All notable changes to qcow2-csi are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 - Volume stats: kubelet publishes the used, available and total bytes and inodes of each mounted Filesystem volume, and

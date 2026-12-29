@@ -113,7 +113,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: driver
-          image: ghcr.io/hannut/qcow2-csi:0.2.1
+          image: ghcr.io/hannut/qcow2-csi:0.3.0
           securityContext: {privileged: true}
           env:
             - name: NODE_NAME
