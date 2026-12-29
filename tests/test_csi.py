@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Hannu Teulahti
+import logging
 import os
 import subprocess
 from typing import Any, cast
@@ -625,9 +626,78 @@ def test_run_raises_on_failure_and_logs_only_errors(
     assert "/missing" in err
 
 
+def test_volume_stats(
+    node: csi.Node,
+    ctl: csi.Controller,
+    k: FakeKernel,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    usage = pb.VolumeUsage
+    create(ctl, "pvc-1")
+    stage(node, "pvc-1")
+    target = tmp_path / "pod" / "mount"
+    publish(node, "pvc-1", target)
+    # bsize, frsize, blocks, bfree, bavail, files, ffree, favail, flag, namemax
+    fs = os.statvfs_result((65536, 4096, 1000, 400, 300, 90, 70, 60, 0, 255))
+    monkeypatch.setattr(csi.os, "statvfs", {str(target): fs}.__getitem__)
+    stats = call(node, "NodeGetVolumeStats", volume_id="pvc-1", volume_path=str(target))
+    assert list(stats.usage) == [
+        usage(unit=usage.BYTES, total=4096000, used=600 * 4096, available=300 * 4096),
+        usage(unit=usage.INODES, total=90, used=20, available=60),
+    ]
+    create(ctl, "blk-1", MIB, BLOCK)
+    stage(node, "blk-1", BLOCK)
+    dev = tmp_path / "pod" / "dev"
+    publish(node, "blk-1", dev, BLOCK)
+    stats = call(node, "NodeGetVolumeStats", volume_id="blk-1", volume_path=str(dev))
+    assert list(stats.usage) == [usage(unit=usage.BYTES, total=MIB)]
+    # A path where another volume is mounted.
+    assert refusal(
+        node, "NodeGetVolumeStats", volume_id="pvc-1", volume_path=str(dev)
+    ) == (C.NOT_FOUND, f"volume pvc-1 is not mounted at {dev}")
+    assert k.mounted[str(dev)] == k.devs["blk-1"].path
+
+
+def test_volume_stats_refusals(node: csi.Node, ctl: csi.Controller) -> None:
+    def stats(**fields: str) -> tuple[grpc.StatusCode, str]:
+        return refusal(node, "NodeGetVolumeStats", **fields)
+
+    assert stats(volume_path="/x") == (C.INVALID_ARGUMENT, "volume ID missing")
+    assert stats(volume_id="pvc-1") == (C.INVALID_ARGUMENT, "volume path missing")
+    assert stats(volume_id="pvc-1", volume_path="/x") == (
+        C.NOT_FOUND,
+        "volume pvc-1 not found",
+    )
+    assert stats(volume_id="a/b", volume_path="/x") == (
+        C.NOT_FOUND,
+        "volume a/b not found",
+    )
+    create(ctl, "pvc-1")
+    assert stats(volume_id="pvc-1", volume_path="/x") == (
+        C.NOT_FOUND,
+        "volume pvc-1 is not mounted at /x",
+    )
+
+
+def test_polled_calls_log_only_failures(
+    node: csi.Node, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO):
+        call(node, "NodeGetCapabilities")
+        refusal(node, "NodeGetVolumeStats", volume_id="pvc-1", volume_path="/x")
+        refusal(node, "NodeExpandVolume", volume_id="pvc-1", volume_path="/x")
+    assert caplog.messages == [
+        "NodeGetVolumeStats: NOT_FOUND volume pvc-1 not found",
+        'NodeExpandVolume volume_id: "pvc-1" volume_path: "/x"',
+        "NodeExpandVolume: NOT_FOUND volume pvc-1 not found",
+    ]
+
+
 def test_node_info_and_capabilities(node: csi.Node) -> None:
     info = call(node, "NodeGetInfo")
     assert info.node_id == "node-1"
     assert info.accessible_topology.segments == csi.TOPOLOGY
     caps = {c.rpc.type for c in call(node, "NodeGetCapabilities").capabilities}
     assert pb.NodeServiceCapability.RPC.STAGE_UNSTAGE_VOLUME in caps
+    assert pb.NodeServiceCapability.RPC.GET_VOLUME_STATS in caps

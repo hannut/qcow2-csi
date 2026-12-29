@@ -5,6 +5,11 @@ All notable changes to qcow2-csi are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Volume stats: kubelet publishes the used, available and total bytes and inodes of each mounted Filesystem volume, and
+  the size of each Block volume, as `kubelet_volume_stats_*`.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

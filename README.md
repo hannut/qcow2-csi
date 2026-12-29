@@ -86,6 +86,12 @@ external-provisioner, external-snapshotter, external-resizer and node-driver-reg
 - **Unstaging:** the driver unmounts the staging path and asks device-mapper to remove the device at its last close,
   since udev opens a device for a moment after an unmount; the kernel reports the removal as a uevent. A device still
   open 5 seconds later stays, and the unstage fails with `FailedPrecondition`.
+- **Volume stats:** kubelet asks for each mounted volume's stats about once a minute and publishes them as its
+  `kubelet_volume_stats_*` metrics, labelled with the claim. For a Filesystem volume the driver answers with the bytes
+  and inodes `statvfs` gives at the path kubelet names. XFS allocates inodes from free space, so their total falls as
+  the volume fills. For a Block volume it answers with the size alone, since only the volume's user knows what is in
+  use; kubelet then publishes 0 for the other figures. A volume not mounted at the path is `NotFound`. These calls are
+  logged only when they fail.
 - **Trim:** every `TRIM_INTERVAL` the driver runs `FITRIM` on each staged Filesystem volume. The discards reach the
   daemon, which punches holes in the image file. Block volumes discard through their own user.
 - **Deletion safety:** a volume with a device-mapper device (staged) cannot be deleted (`FailedPrecondition`). Images

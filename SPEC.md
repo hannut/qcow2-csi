@@ -48,8 +48,8 @@ v1.37.4: four acceptance runs, two CI runs. A budget changes only with a new mea
 - Multi-node clusters, replication, shared storage.
 - The backup system itself. The driver only provides snapshots for it.
 - arm64 and other architectures.
-- Metrics and the driver's own Kubernetes events. The driver logs; the standard sidecars put events on claims and
-  snapshots.
+- A metrics endpoint of the driver's own, and its own Kubernetes events. The driver logs and answers kubelet's CSI call
+  for volume stats, which kubelet publishes; the standard sidecars put events on claims and snapshots.
 
 ## Target environment
 
@@ -88,6 +88,7 @@ v1.37.4: four acceptance runs, two CI runs. A budget changes only with a new mea
 | Writers | One qemu-storage-daemon writes each image; pods on the node share a ReadWriteOnce volume as Kubernetes defines, ReadWriteOncePod gives one pod |
 | Provisioning | Dynamic, thin |
 | Expansion | Online, by raising the claim's request; shrinking is refused |
+| Volume stats | `NodeGetVolumeStats`: total, used and available bytes and inodes of a Filesystem volume, as its pod sees them; the size alone of a Block volume; `NotFound` for a volume not mounted at the path |
 | Snapshots | Standard VolumeSnapshot API, taken while the app runs |
 | Restore | PVC with a VolumeSnapshot `dataSource`, same size or larger |
 | Clones | PVC with a PVC `dataSource`, same size or larger |
@@ -159,6 +160,8 @@ Before each release, all of these pass on the target environment:
 8. A trim that returns space to the host.
 9. An online expansion.
 10. EPHEMERAL filled: the writer gets I/O errors, and other volumes stay intact.
+11. Kubelet's `kubelet_volume_stats_*` metrics of a mounted volume, in both modes; a Filesystem volume's bytes and inodes
+    follow what is written to it.
 
 ## Releases
 

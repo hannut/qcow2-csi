@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Hannu Teulahti
-# The acceptance gate of SPEC.md: a fresh single-node Talos VM, the ten acceptance items, the driver pod's memory, no
+# The acceptance gate of SPEC.md: a fresh single-node Talos VM, the eleven acceptance items, the driver pod's memory, no
 # OOM kill and the run's 21 minutes; then the VM is removed (KEEP=1 keeps it). Prints PASS or FAIL per item; exits 1
 # if any fails. A wait's deadline is twice the slowest that wait took in SPEC.md's measuring runs (the value in its
 # comment, "slowest"), rounded up to whole minutes; a deadline only stops a wait that hangs.
@@ -279,6 +279,42 @@ item10() {
   ((errors == 0))
 }
 
+# volume_stat CLAIM KEY: kubelet's metric kubelet_volume_stats_KEY of the claim; 0 while kubelet publishes none.
+volume_stat() {
+  kubectl get --raw "/api/v1/nodes/$(kubectl get node -o jsonpath='{.items[0].metadata.name}')/proxy/metrics" |
+    awk -v m="kubelet_volume_stats_$2{namespace=\"$NS\",persistentvolumeclaim=\"$1\"}" \
+      '$1 == m {v = $2} END {printf "%.0f\n", v}'
+}
+
+# Kubelet looks for new pods every minute and reads a pod's volumes again 1 to 2 minutes after the last time. The
+# deadlines are those 3 and 2 minutes and one more, not measurements.
+item11() {
+  pvc stats 1Gi
+  pvc stats-blk 64Mi Block
+  pod stats-w stats 'exec sleep infinity'
+  pod stats-b stats-blk 'exec sleep infinity' block
+  running stats-w
+  running stats-b
+  until_true 240 eval '(($(volume_stat stats used_bytes) > 0 && $(volume_stat stats-blk capacity_bytes) > 0))'
+  local bytes inodes key
+  bytes=$(volume_stat stats used_bytes)
+  inodes=$(volume_stat stats inodes_used)
+  echo "empty: $bytes bytes and $inodes inodes used; Block capacity $(volume_stat stats-blk capacity_bytes)"
+  (($(volume_stat stats-blk capacity_bytes) == 64 * 1048576))
+  k exec stats-w -- sh -c 'dd if=/dev/urandom of=/data/big bs=1M count=300 2>/dev/null
+    mkdir /data/d; for i in $(seq 498); do : > /data/d/$i; done; sync'
+  # 300 MiB in one file, and 500 inodes: it, a folder and 498 empty files.
+  until_true 180 eval '(($(volume_stat stats used_bytes) >= bytes + 300 * 1048576))'
+  for key in capacity_bytes used_bytes available_bytes inodes inodes_used inodes_free; do
+    echo "written: $key $(volume_stat stats "$key")"
+  done
+  k exec stats-w -- df -k /data | tail -1
+  (($(volume_stat stats used_bytes) < bytes + 310 * 1048576))
+  (($(volume_stat stats inodes_used) == inodes + 500))
+  (($(volume_stat stats used_bytes) + $(volume_stat stats available_bytes) == $(volume_stat stats capacity_bytes)))
+  k delete pod stats-w stats-b --wait=false >/dev/null
+}
+
 # run N: one acceptance item in a subshell where set -e applies; its output goes to $OUT/itemN.log.
 run() {
   log "item $1 ..."
@@ -288,7 +324,7 @@ run() {
   set -e
   if ((rc == 0)); then RESULT[$1]=PASS; else RESULT[$1]=FAIL; fi
   log "item $1: ${RESULT[$1]}"
-  sed 's/^/    /' "$OUT/item$1.log" | tail -5
+  sed 's/^/    /' "$OUT/item$1.log" | tail -9
 }
 
 # rss_mib: the driver pod's anonymous memory in MiB (kubelet stats summary, rssBytes); during a rollout, the larger
@@ -376,11 +412,11 @@ done >"$OUT/rss.log" 2>/dev/null &
 SAMPLER=$!
 
 run 1
-log "item 2: the e2e suite's Serial specs, then the rest alongside items 3, 4, 5, 8 and 9"
+log "item 2: the e2e suite's Serial specs, then the rest alongside items 3, 4, 5, 8, 9 and 11"
 e2e serial
 e2e parallel &
 E2E_PID=$!
-for n in 3 4 5 8 9; do run "$n"; done
+for n in 3 4 5 8 9 11; do run "$n"; done
 wait "$E2E_PID"
 run 2
 for n in 6 7 10; do run "$n"; done
@@ -396,7 +432,7 @@ log "containers OOM-killed: ${oom:-none }: ${RESULT[oom]}"
 if ((SECONDS <= 1260)); then RESULT[time]=PASS; else RESULT[time]=FAIL; fi
 log "done in $((SECONDS / 60))m$((SECONDS % 60))s, budget 21m: ${RESULT[time]}; logs in $OUT"
 failed=0
-for n in 1 2 3 4 5 6 7 8 9 10 idle-memory peak-memory oom time; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 idle-memory peak-memory oom time; do
   echo "$([[ $n == [0-9]* ]] && echo "item ")$n: ${RESULT[$n]:-FAIL}"
   [[ ${RESULT[$n]:-FAIL} == PASS ]] || failed=1
 done

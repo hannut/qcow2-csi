@@ -5,6 +5,7 @@
 
 import functools
 import logging
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
@@ -32,6 +33,8 @@ MODES = {
     Mode.SINGLE_NODE_SINGLE_WRITER,
     Mode.SINGLE_NODE_MULTI_WRITER,
 }
+# Kubelet makes these calls for every mounted volume about once a minute, so only their failures are logged.
+POLLED = {"NodeGetCapabilities", "NodeGetVolumeStats"}
 C = grpc.StatusCode
 
 
@@ -51,7 +54,8 @@ def rpc_method[S: Service, Req, Resp](
 
     @functools.wraps(fn)
     def wrapper(self: S, request: Req, context: grpc.ServicerContext) -> Resp:
-        log.info("%s %s", wrapper.__name__, " ".join(str(request).split()))
+        if wrapper.__name__ not in POLLED:
+            log.info("%s %s", wrapper.__name__, " ".join(str(request).split()))
         try:
             with self.driver.lock:
                 return fn(self, request)
@@ -465,12 +469,48 @@ class Node(rpc.NodeServicer, Service):
 
     @override
     @rpc_method
+    def NodeGetVolumeStats(
+        self, request: pb.NodeGetVolumeStatsRequest
+    ) -> pb.NodeGetVolumeStatsResponse:
+        vid = known_id(request.volume_id, "volume")
+        path = need(request.volume_path, "volume path")
+        image = existing(self.store.volume(vid), "volume")
+        dev = kernel.staged().get(vid, (None, None))[0]
+        if dev is None or kernel.mounts().get(path) != dev:
+            raise CsiError(C.NOT_FOUND, f"volume {vid} is not mounted at {path}")
+        usage = pb.VolumeUsage
+        if not Path(path).is_dir():
+            # What a Block volume's user has in use is known to that user alone.
+            return pb.NodeGetVolumeStatsResponse(
+                usage=[usage(unit=usage.BYTES, total=virtual_size(image))]
+            )
+        fs = os.statvfs(path)
+        return pb.NodeGetVolumeStatsResponse(
+            usage=[
+                usage(
+                    unit=usage.BYTES,
+                    total=fs.f_blocks * fs.f_frsize,
+                    used=(fs.f_blocks - fs.f_bfree) * fs.f_frsize,
+                    available=fs.f_bavail * fs.f_frsize,
+                ),
+                usage(
+                    unit=usage.INODES,
+                    total=fs.f_files,
+                    used=fs.f_files - fs.f_ffree,
+                    available=fs.f_favail,
+                ),
+            ]
+        )
+
+    @override
+    @rpc_method
     def NodeGetCapabilities(
         self, request: pb.NodeGetCapabilitiesRequest
     ) -> pb.NodeGetCapabilitiesResponse:
         cap = pb.NodeServiceCapability
         types = [
             cap.RPC.STAGE_UNSTAGE_VOLUME,
+            cap.RPC.GET_VOLUME_STATS,
             cap.RPC.EXPAND_VOLUME,
             cap.RPC.SINGLE_NODE_MULTI_WRITER,
         ]
